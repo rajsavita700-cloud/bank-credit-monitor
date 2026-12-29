@@ -86,9 +86,13 @@ def fetch():
             raise SystemExit(f"No Excel link found on {url}")
         target = RAW / link.rsplit("/", 1)[1]
         if not target.exists():
-            content = get(link).content
+            response = get(link)
+            content = response.content
             if not content.startswith(b"PK"):  # every .xlsx is a zip file
-                raise SystemExit(f"{link} did not return an Excel file")
+                raise SystemExit(
+                    f"{link} did not return an Excel file\n"
+                    f"status={response.status_code} type={response.headers.get('content-type')} "
+                    f"length={len(content)}\nstart={content[:400]!r}")
             target.write_bytes(content)
             print("downloaded", target.name)
 
