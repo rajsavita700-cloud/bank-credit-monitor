@@ -4,10 +4,11 @@ Run:  python pipeline.py             fetch new releases, then rebuild
       python pipeline.py --offline   rebuild from files already in data/raw
 """
 import datetime as dt
-import html
 import re
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urljoin
 
 import openpyxl
 import pandas as pd
@@ -32,22 +33,53 @@ def get(url):
     return response
 
 
+class Links(HTMLParser):
+    """Collect (address, text) for every link, however the page writes its HTML."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.found, self.href, self.text = [], None, []
+        self.feed(page)
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self.href, self.text = dict(attrs).get("href"), []
+
+    def handle_data(self, data):
+        self.text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self.href:
+            self.found.append((self.href, " ".join("".join(self.text).split())))
+            self.href = None
+
+
 def release_links(page):
-    found = re.findall(r'href="([^"]*prid=\d+)"[^>]*>\s*Sectoral Deployment of Bank Credit', page)
-    return [html.unescape(u) for u in found]
+    return list(dict.fromkeys(
+        urljoin(LISTING, href) for href, text in Links(page).found
+        if "prid=" in href and "Sectoral Deployment of Bank Credit" in text))
 
 
 def excel_link(page):
-    found = re.search(r'https://rbidocs\.rbi\.org\.in/[^"\'> ]*SIBC[^"\'> ]*\.xlsx', page, re.I)
-    return found.group(0) if found else None
+    for href, _ in Links(page).found:
+        if re.search(r"SIBC[^/]*\.xlsx$", href, re.I):
+            return urljoin(LISTING, href)
+    return None
 
 
 def fetch():
     """Download any release file we do not already have."""
     RAW.mkdir(parents=True, exist_ok=True)
-    releases = release_links(get(LISTING).text)
+    listing = get(LISTING)
+    releases = release_links(listing.text)
     if not releases:
-        raise SystemExit("No releases found: RBI's page has changed or the request was blocked.")
+        # print what came back, to tell a changed page from a blocked request
+        title = re.search(r"<title[^>]*>(.*?)</title>", listing.text, re.I | re.S)
+        links = [(h, t) for h, t in Links(listing.text).found if "prid" in h.lower()]
+        raise SystemExit(
+            f"No releases found.\nstatus={listing.status_code} length={len(listing.text)}\n"
+            f"title={title.group(1).strip() if title else None}\n"
+            f"release-style links={links[:3]}\nstart of page={listing.text[:300]!r}")
     for url in releases + OLDER:
         link = excel_link(get(url).text)
         if not link:
